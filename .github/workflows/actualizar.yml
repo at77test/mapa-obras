@@ -1,0 +1,88 @@
+name: Actualizar mapa de obras
+
+on:
+  schedule:
+    # GitHub suele demorar las tareas programadas, por eso arranca antes
+    # y espera hasta las 09:00 de Argentina (12:00 UTC).
+    - cron: "17 10 * * *"   # 07:17 Argentina
+    - cron: "47 13 * * *"   # 10:47 Argentina, respaldo por si la primera no corrió
+  workflow_dispatch:
+    inputs:
+      probar_mail:
+        description: "Enviar un mail de prueba"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: actualizar-mapa
+
+jobs:
+  actualizar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    environment:
+      name: github-pages
+      url: ${{ steps.web.outputs.page_url }}
+    steps:
+      - name: Esperar hasta las 09:00 de Argentina
+        if: github.event.schedule == '17 10 * * *'
+        run: |
+          faltan=$(( $(date -u -d '12:00' +%s) - $(date -u +%s) ))
+          if [ "$faltan" -gt 0 ]; then sleep "$faltan"; fi
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar librerías
+        run: pip install -r scripts/requirements.txt
+
+      - name: Revisar si el GCBA actualizó la base
+        run: python scripts/actualizar.py revisar
+
+      - name: Preparar mail de prueba
+        if: inputs.probar_mail
+        run: python scripts/actualizar.py prueba
+
+      - name: Publicar cambios
+        run: |
+          git config user.name "Mapa de obras"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A data
+          git diff --cached --quiet || { git commit -m "Revisión $(TZ=America/Argentina/Buenos_Aires date +'%d/%m/%Y %H:%M')"; git push; }
+
+      - name: Preparar la web
+        run: |
+          mkdir -p _sitio/data
+          cp index.html _sitio/
+          cp data/obras.json data/locales.json data/info.json "data/Obras iniciadas CABA.xlsx" _sitio/data/
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _sitio
+
+      - name: Publicar la web
+        id: web
+        uses: actions/deploy-pages@v4
+
+      - name: Enviar mails
+        env:
+          MAIL_DESTINO: ${{ secrets.MAIL_DESTINO }}
+          MAIL_USUARIO: ${{ secrets.MAIL_USUARIO }}
+          MAIL_CLAVE: ${{ secrets.MAIL_CLAVE }}
+        run: python scripts/actualizar.py enviar
+
+      - name: Registrar mails enviados
+        if: always()
+        run: |
+          git add -A data
+          git diff --cached --quiet || { git commit -m "Mails enviados"; git push; }
